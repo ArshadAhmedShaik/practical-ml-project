@@ -1,0 +1,88 @@
+---
+title: "Predicting Barbell Lift Quality from Accelerometer Data"
+output: html_document
+---
+
+## Overview
+The goal of this project is to predict how well participants performed barbell lifts (the `classe` variable, levels A to E) using data from accelerometers on the belt, forearm, arm and dumbbell of 6 participants. Class A is the correct execution; classes B to E are four common mistakes.
+
+Data source: Velloso, E.; Bulling, A.; Gellersen, H.; Ugulino, W.; Fuks, H. *Qualitative Activity Recognition of Weight Lifting Exercises.* Weight Lifting Exercise Dataset, http://groupware.les.inf.puc-rio.br/har.
+
+## Loading the data
+```{r setup, message=FALSE, warning=FALSE}
+library(caret)
+library(randomForest)
+set.seed(12345)
+
+train_url <- "https://d396qusza40orc.cloudfront.net/predmachlearn/pml-training.csv"
+test_url  <- "https://d396qusza40orc.cloudfront.net/predmachlearn/pml-testing.csv"
+
+training <- read.csv(train_url, na.strings = c("NA", "", "#DIV/0!"))
+testing  <- read.csv(test_url,  na.strings = c("NA", "", "#DIV/0!"))
+dim(training); dim(testing)
+```
+
+## Cleaning the data
+Many columns are almost entirely missing (they only hold summary statistics at the end of each time window), and the first 7 columns (row ID, user name, timestamps, window info) are not sensor measurements. Both are removed so the model learns from the movement data only.
+
+```{r clean}
+# Remove columns that are mostly NA
+mostly_na <- colMeans(is.na(training)) > 0.95
+training <- training[, !mostly_na]
+
+# Remove identifier / timestamp columns
+training <- training[, -(1:7)]
+
+# Remove near-zero-variance predictors
+nzv <- nearZeroVar(training)
+if (length(nzv) > 0) training <- training[, -nzv]
+
+training$classe <- factor(training$classe)
+dim(training)
+```
+
+After cleaning, `r ncol(training) - 1` predictors remain.
+
+## Splitting for validation
+The training data is split 70/30. The model is built on the 70% part only, and the 30% part is kept aside to give an honest estimate of the out-of-sample error.
+
+```{r split}
+inTrain   <- createDataPartition(training$classe, p = 0.7, list = FALSE)
+train_set <- training[inTrain, ]
+valid_set <- training[-inTrain, ]
+```
+
+## Building the model
+A **random forest** was chosen because it handles many correlated predictors well, captures non-linear relationships between sensor readings, and needs little tuning. **5-fold cross validation** is used on the training part to choose the number of variables tried at each split (`mtry`).
+
+```{r model}
+ctrl   <- trainControl(method = "cv", number = 5)
+fit_rf <- train(classe ~ ., data = train_set, method = "rf",
+                trControl = ctrl, ntree = 200)
+fit_rf
+```
+
+## Evaluating on the validation set
+```{r evaluate}
+pred_valid <- predict(fit_rf, valid_set)
+cm <- confusionMatrix(pred_valid, valid_set$classe)
+cm
+oos_error <- 1 - unname(cm$overall["Accuracy"])
+```
+
+## Expected out-of-sample error
+Accuracy on the held-out validation set is **`r round(cm$overall["Accuracy"] * 100, 2)`%**, so the expected out-of-sample error is about **`r round(oos_error * 100, 2)`%**. Because this data was never used to train or tune the model, it is a fair estimate of how the model will perform on new data.
+
+## Variable importance
+```{r importance, fig.height=6}
+plot(varImp(fit_rf), top = 15, main = "Top 15 Most Important Variables")
+```
+
+## Predicting the 20 test cases
+```{r predict}
+pred_test <- predict(fit_rf, testing)
+data.frame(problem_id = testing$problem_id, prediction = pred_test)
+```
+
+## Conclusion
+A random forest with 5-fold cross validation predicts the quality of barbell lifts very accurately from accelerometer data, with an estimated out-of-sample error of about `r round(oos_error * 100, 2)`%. The model was used to predict the 20 test cases above for the Course Project Prediction Quiz.
